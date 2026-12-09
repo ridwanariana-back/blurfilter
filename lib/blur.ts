@@ -20,7 +20,7 @@ export type BlurSpot = {
   h: number // pt
 }
 
-const RENDER_SCALE = 2
+const RENDER_SCALE = 4 // 288 dpi — teks kecil PEB tetap tajam setelah jadi gambar
 const PREVIEW_SCALE = 0.5 // relatif terhadap canvas render (hasil ~skala 1 dari pt)
 const PAD_PT = 2
 const NUMBER_RE = /\d{1,3}(?:,\d{3})*\.\d{2}/g
@@ -266,7 +266,7 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
       pixelate(canvas, cx, cy, cw, ch)
     }
 
-    const jpeg = canvas.toBuffer("image/jpeg", 0.92)
+    const jpeg = canvas.toBuffer("image/jpeg", 0.95)
 
     // Pratinjau skala ~0.5 dari canvas render.
     const pw = Math.max(1, Math.floor(viewport.width * PREVIEW_SCALE))
