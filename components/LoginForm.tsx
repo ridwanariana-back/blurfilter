@@ -2,9 +2,11 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
+import { useLanguage } from "@/lib/language"
 
 export default function LoginForm() {
   const router = useRouter()
+  const { t } = useLanguage()
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [error, setError] = useState("")
@@ -21,13 +23,13 @@ export default function LoginForm() {
         body: JSON.stringify({ username, password }),
       })
       if (!res.ok) {
-        setError("Username atau password salah")
+        setError(t("loginErrorWrong"))
         return
       }
       router.push("/admin")
       router.refresh()
     } catch {
-      setError("Terjadi kesalahan. Coba lagi.")
+      setError(t("loginErrorGeneric"))
     } finally {
       setLoading(false)
     }
@@ -37,7 +39,7 @@ export default function LoginForm() {
     <form onSubmit={handleSubmit} className="space-y-4">
       <div>
         <label htmlFor="username" className="mb-1 block text-sm font-medium text-slate-700">
-          Username
+          {t("username")}
         </label>
         <input
           id="username"
@@ -51,7 +53,7 @@ export default function LoginForm() {
       </div>
       <div>
         <label htmlFor="password" className="mb-1 block text-sm font-medium text-slate-700">
-          Password
+          {t("password")}
         </label>
         <input
           id="password"
@@ -73,7 +75,7 @@ export default function LoginForm() {
         disabled={loading}
         className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
       >
-        {loading ? "Memeriksa…" : "Masuk"}
+        {loading ? t("loginChecking") : t("loginButton")}
       </button>
     </form>
   )

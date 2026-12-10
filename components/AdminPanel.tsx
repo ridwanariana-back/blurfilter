@@ -1,6 +1,9 @@
+// Panel admin BlurFilter — multi-dokumen, dua bahasa (ID/EN).
 "use client"
 
 import { useCallback, useRef, useState } from "react"
+import LogoutButton from "./LogoutButton"
+import { LanguageToggle, useLanguage } from "@/lib/language"
 
 export type DocumentRow = {
   id: string
@@ -25,24 +28,20 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`
 }
 
-function formatDate(s: string): string {
-  const d = new Date(s)
-  if (Number.isNaN(d.getTime())) return s
-  return d.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" })
-}
-
 export default function AdminPanel({
   initialDocuments,
 }: {
   initialDocuments: DocumentRow[]
 }) {
+  const { t, lang } = useLanguage()
   const [documents, setDocuments] = useState<DocumentRow[]>(initialDocuments)
-  const [file, setFile] = useState<File | null>(null)
+  const [files, setFiles] = useState<File[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const [progress, setProgress] = useState("")
   const [message, setMessage] = useState("")
-  const [error, setError] = useState("")
-  const [processed, setProcessed] = useState<ProcessedDoc | null>(null)
+  const [errors, setErrors] = useState<string[]>([])
+  const [processed, setProcessed] = useState<ProcessedDoc[]>([])
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -57,69 +56,113 @@ export default function AdminPanel({
     }
   }, [])
 
-  function pickFile(f: File | undefined | null) {
-    setError("")
-    setMessage("")
-    if (!f) return
-    if (!f.name.toLowerCase().endsWith(".pdf")) {
-      setError("Hanya file PDF yang diterima.")
-      return
-    }
-    if (f.size > MAX_BYTES) {
-      setError("Ukuran file maksimal 20 MB.")
-      return
-    }
-    setFile(f)
-    setProcessed(null)
+  function formatDate(s: string): string {
+    const d = new Date(s)
+    if (Number.isNaN(d.getTime())) return s
+    return d.toLocaleString(lang === "en" ? "en-US" : "id-ID", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    })
   }
 
-  async function handleProcess() {
-    if (!file || processing) return
-    setProcessing(true)
-    setError("")
-    setMessage("")
-    setProcessed(null)
-    try {
-      const form = new FormData()
-      form.append("file", file)
-      const res = await fetch("/api/documents", { method: "POST", body: form })
-      const data = await res.json()
-      if (!res.ok) {
-        setError(data.error || "Gagal memproses dokumen.")
-        return
+  /** Tambah file (dari picker atau drag & drop), validasi tiap file. */
+  function pickFiles(list: FileList | File[] | undefined | null) {
+    if (!list) return
+    const incoming = Array.from(list)
+    const bad: string[] = []
+    const good: File[] = []
+    for (const f of incoming) {
+      if (!f.name.toLowerCase().endsWith(".pdf")) {
+        bad.push(t("failedFile", { name: f.name, reason: t("onlyPdf") }))
+      } else if (f.size > MAX_BYTES) {
+        bad.push(t("failedFile", { name: f.name, reason: t("maxSize") }))
+      } else {
+        good.push(f)
       }
-      setProcessed({
-        id: data.document.id,
-        original_name: data.document.original_name,
-        spots: data.spots,
-        previews: data.previews ?? [],
-      })
-      setMessage(
-        `Berhasil memproses ${data.document.original_name} — ${data.spots} titik angka di-blur.`,
-      )
-      setFile(null)
-      await refreshList()
-    } catch {
-      setError("Terjadi kesalahan saat memproses dokumen.")
-    } finally {
-      setProcessing(false)
     }
+    if (bad.length > 0) setErrors((prev) => [...prev, ...bad])
+    if (good.length > 0) {
+      setFiles((prev) => {
+        const seen = new Set(prev.map((f) => `${f.name}|${f.size}`))
+        const fresh = good.filter((f) => !seen.has(`${f.name}|${f.size}`))
+        return [...prev, ...fresh]
+      })
+      setMessage("")
+    }
+  }
+
+  function removeFile(index: number) {
+    setFiles((prev) => prev.filter((_, i) => i !== index))
+  }
+
+  /** Proses semua file terpilih, satu per satu (berurutan supaya server
+   *  tidak kewalahan). File yang gagal tidak menghentikan file lain. */
+  async function handleProcess() {
+    if (files.length === 0 || processing) return
+    setProcessing(true)
+    setErrors([])
+    setMessage("")
+    const queue = [...files]
+    const done: ProcessedDoc[] = []
+    const failed: string[] = []
+    for (let i = 0; i < queue.length; i++) {
+      const file = queue[i]
+      setProgress(t("processingProgress", { i: i + 1, n: queue.length }))
+      try {
+        const form = new FormData()
+        form.append("file", file)
+        const res = await fetch("/api/documents", { method: "POST", body: form })
+        const data = await res.json()
+        if (!res.ok) {
+          failed.push(
+            t("failedFile", {
+              name: file.name,
+              reason: data.error || t("processFail"),
+            }),
+          )
+          continue
+        }
+        done.push({
+          id: data.document.id,
+          original_name: data.document.original_name,
+          spots: data.spots,
+          previews: data.previews ?? [],
+        })
+      } catch {
+        failed.push(
+          t("failedFile", { name: file.name, reason: t("genericFail") }),
+        )
+      }
+    }
+    setProcessed((prev) => [...done, ...prev])
+    setErrors(failed)
+    if (done.length === 1 && failed.length === 0) {
+      setMessage(
+        t("successOne", { name: done[0].original_name, n: done[0].spots }),
+      )
+    } else if (done.length > 0) {
+      setMessage(t("successMany", { ok: done.length, n: queue.length }))
+    }
+    setFiles([])
+    setProgress("")
+    setProcessing(false)
+    await refreshList()
   }
 
   async function handleDelete(id: string, name: string) {
-    if (!window.confirm(`Hapus dokumen "${name}" beserta hasil blur-nya?`)) return
+    if (!window.confirm(t("deleteConfirm", { name }))) return
     setDeletingId(id)
     try {
       const res = await fetch(`/api/documents/${id}`, { method: "DELETE" })
       if (!res.ok) {
-        setError("Gagal menghapus dokumen.")
+        setErrors((prev) => [...prev, t("deleteFail")])
         return
       }
       setDocuments((docs) => docs.filter((d) => d.id !== id))
-      setProcessed((p) => (p && p.id === id ? null : p))
-      setMessage(`Dokumen "${name}" berhasil dihapus.`)
+      setProcessed((prev) => prev.filter((p) => p.id !== id))
+      setMessage(t("deleteSuccess", { name }))
     } catch {
-      setError("Gagal menghapus dokumen.")
+      setErrors((prev) => [...prev, t("deleteFail")])
     } finally {
       setDeletingId(null)
     }
@@ -131,13 +174,29 @@ export default function AdminPanel({
 
   return (
     <div className="space-y-8">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold tracking-wide text-slate-500 uppercase">
+            {t("brand")}
+          </p>
+          <h1 className="mt-1 text-2xl font-bold text-slate-900">
+            {t("appName")}
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">{t("adminSubtitle")}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <LanguageToggle />
+          <LogoutButton />
+        </div>
+      </header>
+
       {/* Upload */}
       <section className="rounded-2xl bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Unggah Dokumen PEB</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Pilih file PDF PEB (maksimal 20 MB). Angka Jumlah Nilai Ekspor akan
-          di-blur secara otomatis, lalu hasilnya bisa diunduh.
-        </p>
+        <h2 className="text-lg font-semibold text-slate-900">
+          {t("uploadTitle")}
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">{t("uploadDesc")}</p>
         <div
           role="button"
           tabIndex={0}
@@ -153,7 +212,7 @@ export default function AdminPanel({
           onDrop={(e) => {
             e.preventDefault()
             setDragOver(false)
-            pickFile(e.dataTransfer.files?.[0])
+            pickFiles(e.dataTransfer.files)
           }}
           className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-10 text-center transition ${
             dragOver
@@ -162,35 +221,74 @@ export default function AdminPanel({
           }`}
         >
           <p className="text-sm font-medium text-slate-700">
-            {file ? file.name : "Seret file PDF ke sini, atau klik untuk memilih file"}
+            {files.length > 0
+              ? t("dropPromptFiles", { n: files.length })
+              : t("dropPrompt")}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {file
-              ? `${formatBytes(file.size)} — klik untuk mengganti file`
-              : "Hanya file .pdf, maksimal 20 MB"}
-          </p>
+          <p className="mt-1 text-xs text-slate-500">{t("dropHint")}</p>
           <input
             ref={inputRef}
             type="file"
             accept=".pdf,application/pdf"
+            multiple
             className="hidden"
-            onChange={(e) => pickFile(e.target.files?.[0])}
+            onChange={(e) => {
+              pickFiles(e.target.files)
+              e.target.value = ""
+            }}
           />
         </div>
+
+        {/* File terpilih */}
+        {files.length > 0 && (
+          <ul className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200">
+            {files.map((f, i) => (
+              <li key={`${f.name}-${f.size}-${i}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span className="min-w-0 truncate text-sm text-slate-800">
+                  {f.name}{" "}
+                  <span className="text-xs text-slate-500">
+                    · {formatBytes(f.size)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeFile(i)}
+                  className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                >
+                  {t("removeFile")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
         <button
           type="button"
           onClick={handleProcess}
-          disabled={!file || processing}
+          disabled={files.length === 0 || processing}
           className="mt-4 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
         >
-          {processing ? "Memproses…" : "Proses & Blur"}
+          {processing
+            ? progress || t("processing")
+            : files.length > 1
+              ? t("processButtonCount", { n: files.length })
+              : t("processButton")}
         </button>
-        {error && (
-          <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
+        {errors.length > 0 && (
+          <div role="alert" className="mt-4 space-y-1">
+            {errors.map((err, i) => (
+              <p key={i} className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                {err}
+              </p>
+            ))}
+          </div>
+        )}
+        {message && errors.length === 0 && (
+          <p className="mt-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            {message}
           </p>
         )}
-        {message && !error && (
+        {message && errors.length > 0 && (
           <p className="mt-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
             {message}
           </p>
@@ -198,25 +296,26 @@ export default function AdminPanel({
       </section>
 
       {/* Hasil proses terakhir */}
-      {processed && (
-        <section className="rounded-2xl bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">Hasil Blur</h2>
+      {processed.map((doc) => (
+        <section key={doc.id} className="rounded-2xl bg-white p-6 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">
+            {t("resultTitle")}
+          </h2>
           <p className="mt-1 text-sm text-slate-600">
-            {processed.original_name} — {processed.spots} titik angka berhasil
-            di-blur.
+            {t("resultDesc", { name: doc.original_name, n: doc.spots })}
           </p>
-          {processed.previews.length > 0 && (
+          {doc.previews.length > 0 && (
             <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {processed.previews.map((src, i) => (
+              {doc.previews.map((src, i) => (
                 <figure key={i} className="overflow-hidden rounded-lg border border-slate-200">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={src}
-                    alt={`Pratinjau halaman ${i + 1}`}
+                    alt={t("pageLabel", { n: i + 1 })}
                     className="w-full"
                   />
                   <figcaption className="bg-slate-50 px-3 py-1.5 text-xs text-slate-500">
-                    Halaman {i + 1}
+                    {t("pageLabel", { n: i + 1 })}
                   </figcaption>
                 </figure>
               ))}
@@ -224,39 +323,39 @@ export default function AdminPanel({
           )}
           <div className="mt-4 flex flex-wrap gap-3">
             <a
-              href={downloadUrl(processed.id)}
+              href={downloadUrl(doc.id)}
               download
               className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
             >
-              Unduh PDF Hasil
+              {t("downloadResult")}
             </a>
             <a
-              href={`${downloadUrl(processed.id)}&view=inline`}
+              href={`${downloadUrl(doc.id)}&view=inline`}
               target="_blank"
               rel="noopener noreferrer"
               className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
             >
-              Buka di Tab Baru
+              {t("openNewTab")}
             </a>
             <button
               type="button"
-              onClick={() => handleDelete(processed.id, processed.original_name)}
-              disabled={deletingId === processed.id}
+              onClick={() => handleDelete(doc.id, doc.original_name)}
+              disabled={deletingId === doc.id}
               className="rounded-lg border border-red-300 bg-white px-5 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
             >
-              Hapus Dokumen Hasil Blur
+              {t("deleteResult")}
             </button>
           </div>
         </section>
-      )}
+      ))}
 
       {/* Daftar dokumen */}
       <section className="rounded-2xl bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Daftar Dokumen</h2>
+        <h2 className="text-lg font-semibold text-slate-900">
+          {t("documentsTitle")}
+        </h2>
         {documents.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">
-            Belum ada dokumen yang diproses.
-          </p>
+          <p className="mt-2 text-sm text-slate-500">{t("noDocuments")}</p>
         ) : (
           <ul className="mt-4 divide-y divide-slate-200">
             {documents.map((doc) => (
@@ -266,7 +365,8 @@ export default function AdminPanel({
                     {doc.original_name}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {formatBytes(doc.size_bytes)} · {doc.blur_spots} titik blur ·{" "}
+                    {formatBytes(doc.size_bytes)} ·{" "}
+                    {t("spotsLabel", { n: doc.blur_spots })} ·{" "}
                     {formatDate(doc.created_at)}
                   </p>
                 </div>
@@ -276,7 +376,7 @@ export default function AdminPanel({
                     download
                     className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700"
                   >
-                    Unduh
+                    {t("downloadShort")}
                   </a>
                   <a
                     href={`${downloadUrl(doc.id)}&view=inline`}
@@ -284,7 +384,7 @@ export default function AdminPanel({
                     rel="noopener noreferrer"
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
                   >
-                    Buka di Tab Baru
+                    {t("openNewTab")}
                   </a>
                   <button
                     type="button"
@@ -292,7 +392,7 @@ export default function AdminPanel({
                     disabled={deletingId === doc.id}
                     className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
                   >
-                    Hapus
+                    {t("deleteShort")}
                   </button>
                 </div>
               </li>

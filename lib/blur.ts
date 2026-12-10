@@ -1,4 +1,4 @@
-// Deteksi & blur angka Jumlah Nilai Ekspor di PDF PEB.
+// Deteksi & blur angka nilai di PDF PEB.
 // SERVER ONLY — jangan pernah di-import dari client component.
 //
 // Prinsip keamanan & kualitas (vektor dipertahankan):
@@ -9,6 +9,13 @@
 //  4. Tempel patch mosaik di atas area yang sudah diredaksi dengan pdf-lib.
 // Hasilnya: seluruh isi lain tetap vektor (tajam seperti PDF asli di zoom
 // berapa pun), hanya kotak angkanya yang berupa gambar blur.
+//
+// Bidang yang di-blur:
+//  - 38. Jumlah Nilai Ekspor — nilainya diambil dari baris label, lalu
+//    SEMUA kemunculan nilai yang sama di semua halaman ikut di-blur
+//    (termasuk kolom 54. Nilai Ekspor pada tabel barang).
+//  - 39. Biaya Pengangkutan — hanya angka di baris label itu.
+//  - 40. Asuransi (LN/DN) — hanya angka di baris label itu.
 //
 // CATATAN: fungsi ini tidak pernah me-log isi/angka dokumen.
 import { existsSync } from "node:fs"
@@ -30,6 +37,10 @@ const PREVIEW_SCALE = 2 // pratinjau dari PDF hasil (vektor) — cukup tajam di 
 const PAD_PT = 2
 const NUMBER_RE = /\d{1,3}(?:,\d{3})*\.\d{2}/g
 const LABEL = "Jumlah Nilai Ekspor"
+// Label tambahan: angkanya di-blur hanya di baris label itu (bukan semua
+// kemunculan di dokumen, supaya tidak kena bidang lain yang kebetulan
+// nilainya sama).
+const EXTRA_LABELS = ["Biaya Pengangkutan", "Asuransi"]
 
 type TextItem = {
   str: string
@@ -157,6 +168,30 @@ function spotForRange(line: Line, start: number, end: number, page: number): Blu
   }
 }
 
+/**
+ * Cari angka pertama setelah sebuah label di satu baris.
+ * Pencarian label memakai teks tanpa spasi (item teks pdf.js kadang
+ * terpecah "Biaya" / "Pengangkutan" tanpa spasi di antaranya), lalu angka
+ * yang ditemukan dicari lagi di teks asli baris itu untuk posisi spot-nya.
+ * Mengembalikan { value, start, end } dalam indeks teks asli, atau null.
+ */
+function findNumberAfterLabel(
+  line: Line,
+  label: string,
+): { value: string; start: number; end: number } | null {
+  const normText = line.text.replace(/\s/g, "")
+  const normLabel = label.replace(/\s/g, "")
+  const labelIdx = normText.indexOf(normLabel)
+  if (labelIdx === -1) return null
+  const after = normText.slice(labelIdx + normLabel.length)
+  const m = after.match(NUMBER_RE)
+  if (!m) return null
+  const value = m[0]
+  const start = line.text.indexOf(value)
+  if (start === -1) return null
+  return { value, start, end: start + value.length }
+}
+
 /** Mosaik (pixelate) satu region persegi pada canvas. */
 function pixelate(
   canvas: Canvas,
@@ -194,6 +229,9 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
   // --- Tahap 1: ekstrak teks semua halaman, cari nilai target. ---
   const pagesText: { page: number; widthPt: number; heightPt: number; lines: Line[] }[] = []
   let target: string | null = null
+  // Spot dari label tambahan (Biaya Pengangkutan, Asuransi) — sudah
+  // terikat ke baris labelnya masing-masing.
+  const extraSpots: BlurSpot[] = []
 
   for (let p = 1; p <= pageCount; p++) {
     const page = await pdf.getPage(p)
@@ -214,15 +252,15 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
     const lines = groupLines(items)
     pagesText.push({ page: p, widthPt: viewport.width, heightPt: viewport.height, lines })
 
-    if (!target) {
-      for (const line of lines) {
-        const labelIdx = line.text.indexOf(LABEL)
-        if (labelIdx === -1) continue
-        const after = line.text.slice(labelIdx + LABEL.length)
-        const m = after.match(NUMBER_RE)
-        if (m) {
-          target = m[0]
-          break
+    for (const line of lines) {
+      if (!target) {
+        const found = findNumberAfterLabel(line, LABEL)
+        if (found) target = found.value
+      }
+      for (const extraLabel of EXTRA_LABELS) {
+        const found = findNumberAfterLabel(line, extraLabel)
+        if (found) {
+          extraSpots.push(spotForRange(line, found.start, found.end, p))
         }
       }
     }
@@ -232,17 +270,26 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
     throw new Error("Nilai ekspor tidak ditemukan di dokumen ini")
   }
 
-  // --- Tahap 2: tiap kemunculan nilai target di semua halaman jadi satu spot. ---
+  // --- Tahap 2: tiap kemunculan nilai target di semua halaman jadi satu spot,
+  // ditambah spot label tambahan. Duplikat (kotak yang sama) dibuang. ---
   const spots: BlurSpot[] = []
+  const seen = new Set<string>()
+  function addSpot(spot: BlurSpot) {
+    const key = `${spot.page}|${spot.x.toFixed(1)}|${spot.y.toFixed(1)}|${spot.w.toFixed(1)}|${spot.h.toFixed(1)}`
+    if (seen.has(key)) return
+    seen.add(key)
+    spots.push(spot)
+  }
   for (const { page, lines } of pagesText) {
     for (const line of lines) {
       let idx = line.text.indexOf(target)
       while (idx !== -1) {
-        spots.push(spotForRange(line, idx, idx + target.length, page))
+        addSpot(spotForRange(line, idx, idx + target.length, page))
         idx = line.text.indexOf(target, idx + target.length)
       }
     }
   }
+  for (const spot of extraSpots) addSpot(spot)
 
   if (spots.length === 0) {
     throw new Error("Nilai ekspor tidak ditemukan di dokumen ini")

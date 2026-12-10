@@ -15,8 +15,20 @@ diekstrak lagi** dari PDF hasil (bukan sekadar kotak overlay).
 Deteksi: baris yang mengandung label "Jumlah Nilai Ekspor" dibaca, angka di
 kanan label diambil sebagai nilai target, lalu setiap kemunculan nilai yang
 sama di semua halaman (termasuk kolom Nilai Ekspor pada tabel barang) ikut
-di-blur. Jika label/nilai tidak ditemukan, proses gagal dengan 422 dan tidak
-ada file yang disimpan.
+di-blur. Dua bidang lain ikut di-blur (hanya di baris labelnya): **39. Biaya
+Pengangkutan** dan **40. Asuransi (LN/DN)**. Jika label/nilai tidak ditemukan,
+proses gagal dengan 422 dan tidak ada file yang disimpan.
+
+## Fitur
+
+- **Multi-dokumen**: pilih/seret beberapa file PDF sekaligus — masing-masing
+  diproses berurutan, hasilnya muncul satu per satu dengan pratinjau dan
+  tombol unduh sendiri. File yang gagal tidak menghentikan file lain.
+- **Dua bahasa**: Indonesia (default) dan Inggris. Tombol ID/EN ada di
+  gerbang login dan di header admin; pilihan tersimpan di localStorage.
+  Kamus ada di `lib/i18n.ts`, penyedia bahasa di `lib/language.tsx`.
+- **Favicon**: logo dokumen dengan baris angka yang di-blur (mosaik) di
+  `public/favicon.svg` — tampil di tab browser.
 
 ## Setup
 
