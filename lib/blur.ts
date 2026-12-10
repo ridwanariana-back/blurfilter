@@ -1,9 +1,14 @@
 // Deteksi & blur angka Jumlah Nilai Ekspor di PDF PEB.
 // SERVER ONLY — jangan pernah di-import dari client component.
 //
-// Prinsip keamanan: tiap halaman di-render jadi gambar, angka di-blur
-// (mosaik) DI ATAS gambar, lalu halaman disusun ulang menjadi PDF gambar.
-// Teks di bawah blur TIDAK bisa diekstrak lagi dari PDF hasil.
+// Prinsip keamanan & kualitas (vektor dipertahankan):
+//  1. Deteksi posisi angka dengan pdf.js.
+//  2. Render HANYA kotak angka itu, buat tambalan (patch) mosaik.
+//  3. Hapus teks angka dari PDF asli dengan redaksi MuPDF — teks di bawah
+//     blur TIDAK bisa diekstrak lagi dari PDF hasil.
+//  4. Tempel patch mosaik di atas area yang sudah diredaksi dengan pdf-lib.
+// Hasilnya: seluruh isi lain tetap vektor (tajam seperti PDF asli di zoom
+// berapa pun), hanya kotak angkanya yang berupa gambar blur.
 //
 // CATATAN: fungsi ini tidak pernah me-log isi/angka dokumen.
 import { existsSync } from "node:fs"
@@ -20,8 +25,8 @@ export type BlurSpot = {
   h: number // pt
 }
 
-const RENDER_SCALE = 4 // 288 dpi — teks kecil PEB tetap tajam setelah jadi gambar
-const PREVIEW_SCALE = 0.5 // relatif terhadap canvas render (hasil ~skala 1 dari pt)
+const PATCH_SCALE = 4 // 288 dpi untuk tambalan mosaik (kotak angka saja)
+const PREVIEW_SCALE = 2 // pratinjau dari PDF hasil (vektor) — cukup tajam di admin
 const PAD_PT = 2
 const NUMBER_RE = /\d{1,3}(?:,\d{3})*\.\d{2}/g
 const LABEL = "Jumlah Nilai Ekspor"
@@ -243,59 +248,103 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
     throw new Error("Nilai ekspor tidak ditemukan di dokumen ini")
   }
 
-  // --- Tahap 3: render tiap halaman, mosaik spot, susun ulang jadi PDF gambar. ---
+  // --- Tahap 3: buat tambalan mosaik untuk tiap spot (render kotak saja). ---
   const factory = new NodeCanvasFactory()
-  const outPdf = await PDFDocument.create()
-  const previews: string[] = []
+  const patches: { spot: BlurSpot; jpeg: Buffer }[] = []
 
-  for (const { page: pageNum, widthPt, heightPt } of pagesText) {
+  for (const { page: pageNum, heightPt } of pagesText) {
+    const pageSpots = spots.filter((s) => s.page === pageNum)
+    if (pageSpots.length === 0) continue
     const page = await pdf.getPage(pageNum)
-    const viewport = page.getViewport({ scale: RENDER_SCALE })
+    const viewport = page.getViewport({ scale: PATCH_SCALE })
     const { canvas, context } = factory.create(viewport.width, viewport.height)
     await page.render({
       canvasContext: context as never,
       viewport,
     }).promise
 
-    for (const spot of spots.filter((s) => s.page === pageNum)) {
+    for (const spot of pageSpots) {
       // Koordinat PDF (y dari bawah) -> koordinat canvas (y dari atas).
-      const cx = spot.x * RENDER_SCALE
-      const cy = (heightPt - (spot.y + spot.h)) * RENDER_SCALE
-      const cw = spot.w * RENDER_SCALE
-      const ch = spot.h * RENDER_SCALE
+      const cx = spot.x * PATCH_SCALE
+      const cy = (heightPt - (spot.y + spot.h)) * PATCH_SCALE
+      const cw = Math.max(1, Math.floor(spot.w * PATCH_SCALE))
+      const ch = Math.max(1, Math.floor(spot.h * PATCH_SCALE))
       pixelate(canvas, cx, cy, cw, ch)
+      // Potong hanya kotak yang sudah dimosaik.
+      const patchCanvas = createCanvas(cw, ch)
+      const pctx = patchCanvas.getContext("2d")
+      pctx.drawImage(canvas as never, cx, cy, cw, ch, 0, 0, cw, ch)
+      patches.push({ spot, jpeg: patchCanvas.toBuffer("image/jpeg", 0.95) })
     }
-
-    const jpeg = canvas.toBuffer("image/jpeg", 0.95)
-
-    // Pratinjau skala ~0.5 dari canvas render.
-    const pw = Math.max(1, Math.floor(viewport.width * PREVIEW_SCALE))
-    const ph = Math.max(1, Math.floor(viewport.height * PREVIEW_SCALE))
-    const previewCanvas = createCanvas(pw, ph)
-    const pctx = previewCanvas.getContext("2d")
-    pctx.drawImage(canvas as never, 0, 0, pw, ph)
-    previews.push(
-      `data:image/jpeg;base64,${previewCanvas.toBuffer("image/jpeg", 0.8).toString("base64")}`,
-    )
-
-    const outPage = outPdf.addPage([widthPt, heightPt])
-    const img = await outPdf.embedJpg(jpeg)
-    outPage.drawImage(img, { x: 0, y: 0, width: widthPt, height: heightPt })
     factory.destroy({ canvas, context } as never)
   }
 
+  // --- Tahap 4: redaksi MuPDF — hapus teks angka dari PDF asli (vektor utuh). ---
+  const redacted = await redactWithMuPDF(pdfBuffer, spots, pagesText)
+
+  // --- Tahap 5: tempel tambalan mosaik di atas area yang diredaksi. ---
+  const outPdf = await PDFDocument.load(redacted)
+  for (const { spot, jpeg } of patches) {
+    const img = await outPdf.embedJpg(jpeg)
+    const outPage = outPdf.getPage(spot.page - 1)
+    outPage.drawImage(img, { x: spot.x, y: spot.y, width: spot.w, height: spot.h })
+  }
   const blurredPdf = Buffer.from(await outPdf.save())
+
+  // --- Tahap 6: pratinjau dari PDF hasil (render vektor, bukan raster penuh). ---
+  const previews = await renderPreviews(blurredPdf, PREVIEW_SCALE)
   return { blurredPdf, spots, previews, pageCount }
 }
 
+/**
+ * Hapus teks di dalam tiap spot dari PDF asli dengan MuPDF (redaction).
+ * MuPDF memakai koordinat y dari ATAS, sedangkan spot kita y dari BAWAH,
+ * jadi dikonversi dulu. Garis/kotak dan gambar tidak disentuh
+ * (image_method=0, line_art_method=0), hanya teks yang dihapus.
+ */
+async function redactWithMuPDF(
+  pdfBuffer: Buffer,
+  spots: BlurSpot[],
+  pagesText: { page: number; widthPt: number; heightPt: number }[],
+): Promise<Buffer> {
+  const mupdf = (await import("mupdf")) as typeof import("mupdf")
+  const doc = mupdf.Document.openDocument(
+    new Uint8Array(pdfBuffer),
+    "application/pdf",
+  ) as InstanceType<typeof mupdf.PDFDocument>
+  try {
+    for (const { page: pageNum, heightPt } of pagesText) {
+      const pageSpots = spots.filter((s) => s.page === pageNum)
+      if (pageSpots.length === 0) continue
+      const page = doc.loadPage(pageNum - 1)
+      for (const spot of pageSpots) {
+        const rect: [number, number, number, number] = [
+          spot.x,
+          heightPt - (spot.y + spot.h),
+          spot.x + spot.w,
+          heightPt - spot.y,
+        ]
+        const annot = page.createAnnotation("Redact")
+        annot.setRect(rect)
+        annot.update()
+      }
+      page.applyRedactions(false, 0, 0, 0)
+    }
+    const out = doc.saveToBuffer("garbage=4")
+    return Buffer.from(out.asUint8Array())
+  } finally {
+    doc.destroy()
+  }
+}
+
 /** Render tiap halaman PDF menjadi JPEG data URL (untuk pratinjau dokumen lama). */
-export async function renderPreviews(pdfBuffer: Buffer): Promise<string[]> {
+export async function renderPreviews(pdfBuffer: Buffer, scale = 1): Promise<string[]> {
   const pdf = await loadPdf(new Uint8Array(pdfBuffer))
   const factory = new NodeCanvasFactory()
   const previews: string[] = []
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p)
-    const viewport = page.getViewport({ scale: 1 })
+    const viewport = page.getViewport({ scale })
     const { canvas, context } = factory.create(viewport.width, viewport.height)
     await page.render({
       canvasContext: context as never,

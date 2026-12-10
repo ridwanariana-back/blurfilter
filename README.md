@@ -5,10 +5,12 @@ Tool internal untuk mem-blur angka **Jumlah Nilai Ekspor** pada dokumen PEB
 
 ## Cara kerja (keamanan)
 
-Setiap halaman PDF di-render menjadi gambar, angka nilai ekspor di-blur
-dengan **mosaik (pixelate)** di atas gambar, lalu halaman disusun ulang
-menjadi PDF gambar. Teks di bawah blur **tidak bisa diekstrak lagi** dari
-PDF hasil (bukan sekadar kotak overlay).
+Isi PDF **tetap vektor** (tajam seperti PDF asli di zoom berapa pun). Hanya
+kotak angkanya yang berupa gambar: angka nilai ekspor di-blur dengan
+**mosaik (pixelate)**, lalu teks angka itu **dihapus dari PDF dengan redaksi
+MuPDF** (`mupdf`, lisensi AGPL-3.0 — kode repo ini sudah public), dan tambalan
+mosaik ditempel di atas area yang diredaksi. Teks di bawah blur **tidak bisa
+diekstrak lagi** dari PDF hasil (bukan sekadar kotak overlay).
 
 Deteksi: baris yang mengandung label "Jumlah Nilai Ekspor" dibaca, angka di
 kanan label diambil sebagai nilai target, lalu setiap kemunculan nilai yang
