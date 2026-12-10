@@ -43,6 +43,10 @@ export default function AdminPanel({
   const [errors, setErrors] = useState<string[]>([])
   const [processed, setProcessed] = useState<ProcessedDoc[]>([])
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [downloadState, setDownloadState] = useState<{
+    status: "downloading" | "done" | "error"
+    fileName: string
+  } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const refreshList = useCallback(async () => {
@@ -170,6 +174,37 @@ export default function AdminPanel({
 
   function downloadUrl(id: string) {
     return `/api/documents/${encodeURIComponent(id)}/download?type=blurred`
+  }
+
+  /** Unduh dengan modal status: "Mengunduh…" lalu "Download berhasil".
+   *  File diambil dulu lewat fetch supaya aplikasi tahu unduhannya
+   *  benar-benar selesai — kalau pakai link biasa, browser tidak memberi
+   *  tahu kapan unduhan selesai/gagal. */
+  async function handleDownload(id: string, originalName: string) {
+    const fallbackName = originalName.replace(/\.pdf$/i, "") + "-blurred.pdf"
+    setDownloadState({ status: "downloading", fileName: fallbackName })
+    try {
+      const res = await fetch(downloadUrl(id))
+      if (!res.ok) {
+        setDownloadState({ status: "error", fileName: fallbackName })
+        return
+      }
+      const disposition = res.headers.get("Content-Disposition") || ""
+      const match = disposition.match(/filename="([^"]+)"/)
+      const fileName = match ? match[1] : fallbackName
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      setDownloadState({ status: "done", fileName })
+    } catch {
+      setDownloadState({ status: "error", fileName: fallbackName })
+    }
   }
 
   return (
@@ -322,13 +357,14 @@ export default function AdminPanel({
             </div>
           )}
           <div className="mt-4 flex flex-wrap gap-3">
-            <a
-              href={downloadUrl(doc.id)}
-              download
-              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+            <button
+              type="button"
+              onClick={() => handleDownload(doc.id, doc.original_name)}
+              disabled={downloadState?.status === "downloading"}
+              className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
             >
               {t("downloadResult")}
-            </a>
+            </button>
             <a
               href={`${downloadUrl(doc.id)}&view=inline`}
               target="_blank"
@@ -371,13 +407,14 @@ export default function AdminPanel({
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <a
-                    href={downloadUrl(doc.id)}
-                    download
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700"
+                  <button
+                    type="button"
+                    onClick={() => handleDownload(doc.id, doc.original_name)}
+                    disabled={downloadState?.status === "downloading"}
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
                   >
                     {t("downloadShort")}
-                  </a>
+                  </button>
                   <a
                     href={`${downloadUrl(doc.id)}&view=inline`}
                     target="_blank"
@@ -400,6 +437,72 @@ export default function AdminPanel({
           </ul>
         )}
       </section>
+
+      {/* Modal status unduhan */}
+      {downloadState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            downloadState.status === "done"
+              ? t("downloadSuccess")
+              : downloadState.status === "error"
+                ? t("downloadFailed")
+                : t("downloading")
+          }
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4"
+          onClick={() => {
+            if (downloadState.status !== "downloading") setDownloadState(null)
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {downloadState.status === "downloading" && (
+              <>
+                <p className="text-lg font-semibold text-slate-900">
+                  {t("downloading")}
+                </p>
+                <p className="mt-2 truncate text-sm text-slate-600">
+                  {downloadState.fileName}
+                </p>
+              </>
+            )}
+            {downloadState.status === "done" && (
+              <>
+                <p className="text-3xl">✓</p>
+                <p className="mt-2 text-lg font-semibold text-slate-900">
+                  {t("downloadSuccess")}
+                </p>
+                <p className="mt-2 text-sm text-slate-600">
+                  {t("downloadSuccessNote", { name: downloadState.fileName })}
+                </p>
+              </>
+            )}
+            {downloadState.status === "error" && (
+              <>
+                <p className="text-3xl">✕</p>
+                <p className="mt-2 text-lg font-semibold text-slate-900">
+                  {t("downloadFailed")}
+                </p>
+                <p className="mt-2 truncate text-sm text-slate-600">
+                  {downloadState.fileName}
+                </p>
+              </>
+            )}
+            {downloadState.status !== "downloading" && (
+              <button
+                type="button"
+                onClick={() => setDownloadState(null)}
+                className="mt-5 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+              >
+                {t("close")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
