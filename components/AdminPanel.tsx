@@ -21,6 +21,7 @@ type ProcessedDoc = {
 }
 
 const MAX_BYTES = 20 * 1024 * 1024
+const PAGE_SIZE = 10
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`
@@ -43,6 +44,8 @@ export default function AdminPanel({
   const [errors, setErrors] = useState<string[]>([])
   const [processed, setProcessed] = useState<ProcessedDoc[]>([])
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [currentPage, setCurrentPage] = useState(1)
   const [downloadState, setDownloadState] = useState<{
     status: "downloading" | "done" | "error"
     fileName: string
@@ -205,6 +208,26 @@ export default function AdminPanel({
     } catch {
       setDownloadState({ status: "error", fileName: fallbackName })
     }
+  }
+
+  // Cari + pagination daftar dokumen (10 per halaman).
+  const query = searchQuery.trim().toLowerCase()
+  const filteredDocuments =
+    query === ""
+      ? documents
+      : documents.filter((d) => d.original_name.toLowerCase().includes(query))
+  const totalPages = Math.max(1, Math.ceil(filteredDocuments.length / PAGE_SIZE))
+  const safePage = Math.min(currentPage, totalPages)
+  const pageDocuments = filteredDocuments.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE,
+  )
+  // Nomor halaman yang ditampilkan: maksimal 7, dengan jendela di sekitar halaman aktif.
+  const pageNumbers: number[] = []
+  {
+    const start = Math.max(1, Math.min(safePage - 3, totalPages - 6))
+    const end = Math.min(totalPages, start + 6)
+    for (let p = start; p <= end; p++) pageNumbers.push(p)
   }
 
   return (
@@ -390,51 +413,109 @@ export default function AdminPanel({
         <h2 className="text-lg font-semibold text-slate-900">
           {t("documentsTitle")}
         </h2>
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value)
+            setCurrentPage(1)
+          }}
+          placeholder={t("searchPlaceholder")}
+          aria-label={t("searchPlaceholder")}
+          className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-600 focus:ring-2 focus:ring-slate-200"
+        />
         {documents.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">{t("noDocuments")}</p>
+          <p className="mt-4 text-sm text-slate-500">{t("noDocuments")}</p>
+        ) : filteredDocuments.length === 0 ? (
+          <p className="mt-4 text-sm text-slate-500">{t("noSearchResults")}</p>
         ) : (
-          <ul className="mt-4 divide-y divide-slate-200">
-            {documents.map((doc) => (
-              <li key={doc.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-slate-900">
-                    {doc.original_name}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {formatBytes(doc.size_bytes)} ·{" "}
-                    {t("spotsLabel", { n: doc.blur_spots })} ·{" "}
-                    {formatDate(doc.created_at)}
-                  </p>
+          <>
+            <ul className="mt-2 divide-y divide-slate-200">
+              {pageDocuments.map((doc) => (
+                <li key={doc.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-slate-900">
+                      {doc.original_name}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {formatBytes(doc.size_bytes)} ·{" "}
+                      {t("spotsLabel", { n: doc.blur_spots })} ·{" "}
+                      {formatDate(doc.created_at)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(doc.id, doc.original_name)}
+                      disabled={downloadState?.status === "downloading"}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      {t("downloadShort")}
+                    </button>
+                    <a
+                      href={`${downloadUrl(doc.id)}&view=inline`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
+                    >
+                      {t("openNewTab")}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(doc.id, doc.original_name)}
+                      disabled={deletingId === doc.id}
+                      className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                    >
+                      {t("deleteShort")}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {totalPages > 1 && (
+              <nav
+                aria-label={t("pageOf", { page: safePage, total: totalPages })}
+                className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:justify-between"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(safePage - 1)}
+                  disabled={safePage <= 1}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  ← {t("prevPage")}
+                </button>
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                  {pageNumbers.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setCurrentPage(p)}
+                      aria-current={p === safePage ? "page" : undefined}
+                      className={`min-w-8 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        p === safePage
+                          ? "bg-slate-900 text-white"
+                          : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  ))}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleDownload(doc.id, doc.original_name)}
-                    disabled={downloadState?.status === "downloading"}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    {t("downloadShort")}
-                  </button>
-                  <a
-                    href={`${downloadUrl(doc.id)}&view=inline`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
-                  >
-                    {t("openNewTab")}
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(doc.id, doc.original_name)}
-                    disabled={deletingId === doc.id}
-                    className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
-                  >
-                    {t("deleteShort")}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
+                <span className="w-full text-center text-xs text-slate-500 sm:w-auto">
+                  {t("pageOf", { page: safePage, total: totalPages })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(safePage + 1)}
+                  disabled={safePage >= totalPages}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {t("nextPage")} →
+                </button>
+              </nav>
+            )}
+          </>
         )}
       </section>
 

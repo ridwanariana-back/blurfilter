@@ -13,7 +13,9 @@
 // Bidang yang di-blur:
 //  - 38. Jumlah Nilai Ekspor — nilainya diambil dari baris label, lalu
 //    SEMUA kemunculan nilai yang sama di semua halaman ikut di-blur
-//    (termasuk kolom 54. Nilai Ekspor pada tabel barang).
+//    (termasuk kolom 54. Nilai Ekspor pada tabel barang). Perbandingan
+//    nilai TIDAK sensitif format: "251,496.00" di kolom 38 sama dengan
+//    "251,496" di kolom 54 (tabel sering tanpa desimal).
 //  - 39. Biaya Pengangkutan — hanya angka di baris label itu.
 //  - 40. Asuransi (LN/DN) — hanya angka di baris label itu.
 //
@@ -35,12 +37,43 @@ export type BlurSpot = {
 const PATCH_SCALE = 4 // 288 dpi untuk tambalan mosaik (kotak angka saja)
 const PREVIEW_SCALE = 2 // pratinjau dari PDF hasil (vektor) — cukup tajam di admin
 const PAD_PT = 2
-const NUMBER_RE = /\d{1,3}(?:,\d{3})*\.\d{2}/g
+// Angka dalam berbagai format PEB: "251,496.00", "251,496" (kolom 54 tabel
+// barang sering TANPA desimal), "476.93", "100,800.0000".
+// Bentuk regex-nya sengaja dua alternatif:
+//  - angka dengan desimal 2 digit TEPAT ("\.\d{2}") TANPA lookahead di
+//    belakangnya, dan
+//  - angka bulat (dengan koma ribuan) yang TIDAK boleh diikuti digit,
+//    koma, atau titik.
+// Alasannya: item teks pdf.js sering menempel tanpa spasi, jadi
+// "251,496.00" + "41." (kolom sebelah) menjadi "251,496.0041." di teks
+// baris. Kalau desimalnya rakus (\.\d+) atau ada lookahead (?![\d,]),
+// regex menelan "0041" / menolak "251,496.00" sehingga nilainya salah
+// atau hilang. Dengan dua alternatif ini, "251,496.0041." cocok sebagai
+// "251,496.00" (benar) dan "40028090" (kode tarif) tidak cocok sama sekali.
+const NUMBER_RE =
+  /(?<![\d,])(?:\d{1,3}(?:,\d{3})*\.\d{2}|\d{1,3}(?:,\d{3})*(?![\d,.]))/g
 const LABEL = "Jumlah Nilai Ekspor"
 // Label tambahan: angkanya di-blur hanya di baris label itu (bukan semua
 // kemunculan di dokumen, supaya tidak kena bidang lain yang kebetulan
 // nilainya sama).
 const EXTRA_LABELS = ["Biaya Pengangkutan", "Asuransi"]
+
+/**
+ * Samakan format angka untuk perbandingan nilai: buang pemisah ribuan,
+ * lalu buang nol desimal yang tidak berarti. "251,496.00", "251,496" dan
+ * "251496.00" semuanya menjadi "251496".
+ */
+function normalizeNumber(s: string): string {
+  const clean = s.replace(/,/g, "")
+  const [intPart, fracPart = ""] = clean.split(".")
+  const intNorm = intPart.replace(/^0+(?=\d)/, "") || "0"
+  const fracNorm = fracPart.replace(/0+$/, "")
+  return fracNorm ? `${intNorm}.${fracNorm}` : intNorm
+}
+
+function numbersEqual(a: string, b: string): boolean {
+  return normalizeNumber(a) === normalizeNumber(b)
+}
 
 type TextItem = {
   str: string
@@ -271,7 +304,10 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
   }
 
   // --- Tahap 2: tiap kemunculan nilai target di semua halaman jadi satu spot,
-  // ditambah spot label tambahan. Duplikat (kotak yang sama) dibuang. ---
+  // ditambah spot label tambahan. Duplikat (kotak yang sama) dibuang.
+  // Perbandingan memakai NILAI numerik (bukan teks persis), karena kolom 54
+  // sering menulis nilai tanpa desimal ("251,496") sementara kolom 38
+  // menulisnya dengan desimal ("251,496.00"). ---
   const spots: BlurSpot[] = []
   const seen = new Set<string>()
   function addSpot(spot: BlurSpot) {
@@ -282,10 +318,11 @@ export async function detectAndBlur(pdfBuffer: Buffer): Promise<{
   }
   for (const { page, lines } of pagesText) {
     for (const line of lines) {
-      let idx = line.text.indexOf(target)
-      while (idx !== -1) {
-        addSpot(spotForRange(line, idx, idx + target.length, page))
-        idx = line.text.indexOf(target, idx + target.length)
+      for (const m of line.text.matchAll(NUMBER_RE)) {
+        if (m.index === undefined) continue
+        if (numbersEqual(m[0], target)) {
+          addSpot(spotForRange(line, m.index, m.index + m[0].length, page))
+        }
       }
     }
   }
