@@ -225,9 +225,18 @@ export default function AdminPanel({
           <div className="mt-4 flex flex-wrap gap-3">
             <a
               href={downloadUrl(processed.id)}
+              download
               className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
             >
               Unduh PDF Hasil
+            </a>
+            <a
+              href={`${downloadUrl(processed.id)}&view=inline`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+            >
+              Buka di Tab Baru
             </a>
             <button
               type="button"
@@ -261,12 +270,21 @@ export default function AdminPanel({
                     {formatDate(doc.created_at)}
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <a
                     href={downloadUrl(doc.id)}
+                    download
                     className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700"
                   >
                     Unduh
+                  </a>
+                  <a
+                    href={`${downloadUrl(doc.id)}&view=inline`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
+                  >
+                    Buka di Tab Baru
                   </a>
                   <button
                     type="button"

@@ -21,6 +21,7 @@ export async function GET(
 ) {
   const { id } = await params
   const type = new URL(req.url).searchParams.get("type") || "blurred"
+  const view = new URL(req.url).searchParams.get("view") || ""
   const wantOriginal = type === "original"
 
   const sql = getSql()
@@ -50,12 +51,19 @@ export async function GET(
     ? safeFilename(doc.original_name)
     : safeFilename(`${base}-blurred.pdf`)
 
-  // JANGAN redirect ke URL Blob — stream dari server sebagai attachment.
+  // JANGAN redirect ke URL Blob — stream dari server.
+  // view=inline (untuk "Buka di Tab Baru" di iPhone): tampilkan PDF di
+  // penampil browser supaya bisa disimpan lewat Share > Save to Files.
+  // Selain itu: attachment (unduh langsung).
+  const disposition =
+    view === "inline"
+      ? `inline; filename="${filename}"`
+      : `attachment; filename="${filename}"`
   return new Response(result.stream, {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Content-Disposition": disposition,
       "Cache-Control": "no-store",
     },
   })
